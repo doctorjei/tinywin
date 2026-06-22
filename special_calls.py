@@ -1,17 +1,26 @@
+"""Changeset `callable:` escape-hatch functions (mount-free WIM model).
+
+PARKED: these are NOT yet wired into the changeset `callable` hook in
+execution.apply_changeset (that branch is still parked on the WIM-flow thread).
+Functions here take an open wimlib `image` and act via image.delete_path, using
+execution._DELETE_FLAG_RECURSIVE (REQUIRED to remove a directory subtree).
+"""
 import logging
 
-from utils import delete_paths
+import execution
 
 
-def remove_edge(image, mount_path):
+def remove_edge(image, mount_path=None):
+    # Resolve the architecture-specific Edge WebView WinSxS component directory.
     architecture = image.architecture
-    if (architecture == 'x86_64' or architecture == 'amd64'):
+    if architecture == 'x86_64' or architecture == 'amd64':
         architecture = 'x64'
 
     if not architecture:
         logging.warning("Architecture information not found.")
+        return
 
-    elif archtecture == 'x64':
+    if architecture == 'x64':
         arch_paths = ["Windows/WinSxS/amd64_microsoft-edge-webview_31bf3856ad364e35*"]
 
     elif architecture == 'arm64':
@@ -21,5 +30,6 @@ def remove_edge(image, mount_path):
         logging.warning(f"Unknown architecture: {architecture}")
         arch_paths = []
 
-    delete_paths(arch_paths) # TODO: How to handle this...
-
+    # Remove each path from the image (recursive flag is required for dirs).
+    for path in arch_paths:
+        image.delete_path(path.encode(), execution._DELETE_FLAG_RECURSIVE)

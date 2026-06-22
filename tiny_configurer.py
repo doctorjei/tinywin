@@ -4,7 +4,7 @@ import configparser
 import logging
 import os
 import sys
-import saneyaml
+import yaml
 
 from configparser import DEFAULTSECT as _ROOT_
 #import configparser.UNNAMED_SECTION as _ROOT_
@@ -33,7 +33,7 @@ class __CustomFormatter(logging.Formatter):
 
     def refresh_handlers(self, handler_list):
         for handler in handler_list:
-            handler = handler() if callable else handler
+            handler = handler() if callable(handler) else handler
             handler.setFormatter(self)
 
     def format(self, record):
@@ -64,7 +64,7 @@ def parse_arguments():
     parser.add_argument('build_path', nargs='?', default=None, help='temporary (build) path')
     parser.add_argument('-y', '--yes', action='store_true', help='overwrite existing data')
     parser.add_argument('--run_conf', default=None, help='runtime configuration file')
-    parser.add_argument('--changesets', default=DEFAULT_CHANGES, help='changesets file (YAML)')
+    parser.add_argument('--changesets', default=DEFAULT_CHANGESETS, help='changesets file (YAML)')
     parser.add_argument('--log_level', choices=err_map.keys(), help="set logging level")
     parser.add_argument('--log_file', default='', nargs='?', help='log to file')
     rt = parser.parse_args(sys.argv[1:])
@@ -112,11 +112,12 @@ def initialize():
 
     # Ensure values for all 'root' elements (using defaults as necessary)
     for key, value in config[_ROOT_].items():
-        if runtime.__getattribute__(key):
-            config[_ROOT_][key] = runtime.__getattribute__(key)
+        rt_value = getattr(runtime, key, None)
+        if rt_value:
+            config[_ROOT_][key] = str(rt_value)
         elif not config[_ROOT_][key]:
-            config[_ROOT_][key] = DEFAULT_CONFIG[_ROOT_][key]
-            runtime.__setattr__(config[_ROOT_][key])
+            config[_ROOT_][key] = DEFAULT_CONFIG[_ROOT_].get(key, "")
+            setattr(runtime, key, config[_ROOT_][key])
 
     # If a log filename was provided, start the file-based logging.
     if runtime.log_file:
@@ -124,10 +125,12 @@ def initialize():
         logging.basicConfig(filename=runtime.log_file, level=runtime.log_level)
         formatter.refresh_handlers(logging._handlerList) # Reprocess handlers.
 
-    if runtime.changesets:
-        with open(runtime.run_conf, "r") as changes_file:
-            runtime.changesets = saneyaml.load(changes_file.read())
+    if runtime.changesets and os.path.isfile(runtime.changesets):
+        logging.info(f"Loading changesets: [{runtime.changesets}]")
+        with open(runtime.changesets, "r") as changes_file:
+            runtime.changesets = yaml.safe_load(changes_file.read())
     else:
-        logging.warn("Warning: no changesets detected. This will result in no image changes.")
+        logging.warning("Warning: no changesets detected. This will result in no image changes.")
+        runtime.changesets = None
 
     return runtime, config

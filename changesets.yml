@@ -1,34 +1,236 @@
-boot_image:
-  bypass_requirements:
-    registry:
-      update:
-        - ["DEFAULT\\Control Panel\\UnsupportedHardwareNotificationCache", ] #?? '/v' 'SV1' '/t' 'REG_DWORD' '/d' '0' '/f' | Out-Null
-        - ["DEFAULT\\Control Panel\\UnsupportedHardwareNotificationCache", ] #?? '/v' 'SV2' '/t' 'REG_DWORD' '/d' '0' '/f' | Out-Null
-        - ["NTUSER\\Control Panel\\UnsupportedHardwareNotificationCache", ] #?? '/v' 'SV1' '/t' 'REG_DWORD' '/d' '0' '/f' | Out-Null
-        - ["NTUSER\\Control Panel\\UnsupportedHardwareNotificationCache", ] #?? '/v' 'SV2' '/t' 'REG_DWORD' '/d' '0' '/f' | Out-Null
-        - ["zSYSTEM\\Setup\\LabConfig", ] #?? '/v' 'BypassCPUCheck' '/t' 'REG_DWORD''/d' '1' '/f' | Out-Null
-        - ["zSYSTEM\\Setup\\LabConfig", ] #?? '/v' 'BypassRAMCheck' '/t' 'REG_DWORD''/d' '1' '/f' | Out-Null
-        - ["zSYSTEM\\Setup\\LabConfig", ] #?? '/v' 'BypassSecureBootCheck' '/t' 'REG_DWORD''/d' '1' '/f' | Out-Null
-        - ["zSYSTEM\\Setup\\LabConfig", ] #?? '/v' 'BypassStorageCheck' '/t' 'REG_DWORD''/d' '1' '/f' | Out-Null
-        - ["zSYSTEM\\Setup\\LabConfig", ] #?? '/v' 'BypassTPMCheck' '/t' 'REG_DWORD''/d' '1' '/f' | Out-Null
-        - ["zSYSTEM\\Setup\\LabConfig", ] #?? '/v' 'AllowUpgradesWithUnsupportedTPMUrCPU" '/t' 'REG_DWORD' '/d' '1' '/f' | Out-Null
+# ===========================================================================
+# changesets.yml — declarative debloat/configuration for offline Windows images
+# ===========================================================================
+#
+# Consumed by execution.py (apply_changeset / apply_registry_changes).
+#
+# Top-level structure
+# -------------------
+#   os_image:     changesets applied to install.wim (the OS image)
+#   boot_image:   changesets applied to boot.wim    (WinPE / setup image)
+# Each maps a changeset NAME to a changeset.
+#
+# A changeset is a map of optional sections:
+#   registry:
+#     update:        - {path, name, type, value}   add/replace a typed value
+#     delete:        - "HIVE\\Key\\Sub"            delete a whole key (+subtree)
+#     unprovision:   - Package.Name                 appx package-name prefixes
+#   delete_path:     - "rel/path"                   file/dir removal  (PARKED: WIM flow)
+#   copy_path:       - [src, dest]                  file copy         (PARKED: WIM flow)
+#   callable:        [module, name]                 escape hatch      (PARKED)
+#   dependents:      ...                            TBD
+#
+# Registry op rules
+# -----------------
+#   HIVE  -> first path segment; one of the keys of registry._hive_paths
+#            (SOFTWARE, SYSTEM, DEFAULT, NTUSER, COMPONENTS, DRIVERS, ...).
+#            The PowerShell `z` prefix is STRIPPED:  HKLM\zSOFTWARE -> SOFTWARE
+#            (HKEY_LOCAL_MACHINE\z... is identical to HKLM\z...).
+#   type  -> one of: dword, qword, sz, expand_sz, multi_sz, binary, none.
+#   value -> int (dword/qword) | str (sz/expand_sz) | list[str] (multi_sz) |
+#            bytes (binary) | omitted/null (none).
+#
+# Paths are written as EXPLICIT FULL paths (no `_$WinCurrent_\\` shortcuts) for
+# clarity/auditability. SINGLE-quoted YAML scalars are used so that each `\` is
+# a literal backslash (no escaping needed); verified to round-trip via PyYAML.
+#
+# Offline ACL note
+# ----------------
+# The PowerShell source also defines reset_ownership / enable_privilege. Those
+# exist only because a LIVE system guards the Scheduled-Task keys with
+# TrustedInstaller ownership. We edit the raw hive file OFFLINE via hivex — no
+# ACL enforcement — so those keys delete directly. reset_ownership /
+# enable_privilege are therefore N/A offline and are intentionally NOT migrated.
+# ===========================================================================
+
 os_image:
+
+  # --- Microsoft Edge ------------------------------------------------------
+  # Existing delete_path / unprovision / callable preserved. The registry
+  # deletes are the real WOW6432Node Edge / Edge Update Uninstall keys
+  # (from delete_edge_registry()).
   edge_browser:
     registry:
-      update:
-#       - ["SOFTWARE\\SOME_KEY_NAME", 42]
       delete:
-        - "_$WinCurrent$_\\Uninstall\\Microsoft Edge"
-        - "_$WinCurent$_\\Uninstall\\Microsoft Edge Update"
+        - 'SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Microsoft Edge'
+        - 'SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\Microsoft Edge Update'
       unprovision:
-        - Microsoft.MicrosoftEdge.Stable # 3M
-        - Microsoft.Edge.GameAssist      # 0.2M
-    delete_path:
+        - Microsoft.MicrosoftEdge.Stable   # 3M
+        - Microsoft.Edge.GameAssist        # 0.2M
+    delete_path:                           # PARKED: WIM flow (data complete ahead of it)
       - "Program Files (x86)/Microsoft/Edge"
       - "Program Files (x86)/Microsoft/EdgeCore"
       - "Program Files (x86)/Microsoft/EdgeUpdate"
       - "Program Files (x86)/Microsoft/EdgeWebView"
-    copy_path:
-#    - [SRC_PATH, DEST_PATH]
-    callable: ["special_calls", "remove_edge"] # Format: [module, name]. If module is "" or None, check variables.
+    callable: ["special_calls", "remove_edge"]   # [module, name]; PARKED
     dependents:
+
+  # --- Sponsored / suggested apps (ContentDeliveryManager + CloudContent) ---
+  sponsored_apps:
+    registry:
+      update:
+        # ContentDeliveryManager toggles (NTUSER). The PS source repeats some of
+        # these; duplicates are idempotent and collapsed to one entry each.
+        - {path: 'NTUSER\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager', name: OemPreInstalledAppsEnabled, type: dword, value: 0}
+        - {path: 'NTUSER\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager', name: PreInstalledAppsEnabled, type: dword, value: 0}
+        - {path: 'NTUSER\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager', name: SilentInstalledAppsEnabled, type: dword, value: 0}
+        - {path: 'NTUSER\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager', name: ContentDeliveryAllowed, type: dword, value: 0}
+        - {path: 'NTUSER\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager', name: FeatureManagementEnabled, type: dword, value: 0}
+        - {path: 'NTUSER\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager', name: PreInstalledAppsEverEnabled, type: dword, value: 0}
+        - {path: 'NTUSER\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager', name: SoftLandingEnabled, type: dword, value: 0}
+        - {path: 'NTUSER\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager', name: SubscribedContentEnabled, type: dword, value: 0}
+        - {path: 'NTUSER\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager', name: SubscribedContent-310093Enabled, type: dword, value: 0}
+        - {path: 'NTUSER\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager', name: SubscribedContent-338388Enabled, type: dword, value: 0}
+        - {path: 'NTUSER\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager', name: SubscribedContent-338389Enabled, type: dword, value: 0}
+        - {path: 'NTUSER\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager', name: SubscribedContent-338393Enabled, type: dword, value: 0}
+        - {path: 'NTUSER\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager', name: SubscribedContent-353694Enabled, type: dword, value: 0}
+        - {path: 'NTUSER\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager', name: SubscribedContent-353696Enabled, type: dword, value: 0}
+        - {path: 'NTUSER\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager', name: SystemPaneSuggestionsEnabled, type: dword, value: 0}
+        # CloudContent policies (SOFTWARE).
+        - {path: 'SOFTWARE\Policies\Microsoft\Windows\CloudContent', name: DisableWindowsConsumerFeatures, type: dword, value: 1}
+        - {path: 'SOFTWARE\Policies\Microsoft\Windows\CloudContent', name: DisableConsumerAccountStateContent, type: dword, value: 1}
+        - {path: 'SOFTWARE\Policies\Microsoft\Windows\CloudContent', name: DisableCloudOptimizedContent, type: dword, value: 1}
+        # PushToInstall + MRT policies (SOFTWARE).
+        - {path: 'SOFTWARE\Policies\Microsoft\PushToInstall', name: DisablePushToInstall, type: dword, value: 1}
+        - {path: 'SOFTWARE\Policies\Microsoft\MRT', name: DontOfferThroughWUAU, type: dword, value: 1}
+        # Start-menu pins policy. Value is the literal JSON string {"pinnedList": [{}]}.
+        - {path: 'SOFTWARE\Microsoft\PolicyManager\current\device\Start', name: ConfigureStartPins, type: sz, value: '{"pinnedList": [{}]}'}
+      delete:
+        - 'NTUSER\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager\Subscriptions'
+        - 'NTUSER\Software\Microsoft\Windows\CurrentVersion\ContentDeliveryManager\SuggestedApps'
+
+  # --- Windows Chat (Teams) taskbar icon -----------------------------------
+  chat:
+    registry:
+      update:
+        - {path: 'SOFTWARE\Policies\Microsoft\Windows\Windows Chat', name: ChatIcon, type: dword, value: 3}
+        - {path: 'NTUSER\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced', name: TaskbarMn, type: dword, value: 0}
+
+  # --- OneDrive ------------------------------------------------------------
+  onedrive:
+    registry:
+      update:
+        - {path: 'SOFTWARE\Policies\Microsoft\Windows\OneDrive', name: DisableFileSyncNGSC, type: dword, value: 1}
+    delete_path:                           # PARKED: WIM flow
+      - "Windows/System32/OneDriveSetup.exe"
+
+  # --- DevHome / Outlook auto-install --------------------------------------
+  devhome_outlook:
+    registry:
+      update:
+        - {path: 'SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Orchestrator\UScheduler\OutlookUpdate', name: workCompleted, type: dword, value: 1}
+        - {path: 'SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Orchestrator\UScheduler\DevHomeUpdate', name: workCompleted, type: dword, value: 1}
+      delete:
+        - 'SOFTWARE\Microsoft\WindowsUpdate\Orchestrator\UScheduler_Oobe\OutlookUpdate'
+        - 'SOFTWARE\Microsoft\WindowsUpdate\Orchestrator\UScheduler_Oobe\DevHomeUpdate'
+
+  # --- Scheduled telemetry/diagnostic tasks (TaskCache GUID keys) -----------
+  # Offline edit: no TrustedInstaller ownership dance needed (see header note).
+  scheduled_tasks:
+    registry:
+      delete:
+        # Application Compatibility Appraiser
+        - 'SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tasks\{0600DD45-FAF2-4131-A006-0B17509B9F78}'
+        # Customer Experience Improvement Program
+        - 'SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tasks\{4738DE7A-BCC1-4E2D-B1B0-CADB044BFA81}'
+        - 'SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tasks\{6FAC31FA-4A85-4E64-BFD5-2154FF4594B3}'
+        - 'SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tasks\{FC931F16-B50A-472E-B061-B6F79A71EF59}'
+        # Program Data Updater
+        - 'SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tasks\{0671EB05-7D95-4153-A32B-1426B9FE61DB}'
+        # autochk proxy
+        - 'SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tasks\{87BF85F4-2CE1-4160-96EA-52F554AA28A2}'
+        - 'SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tasks\{8A9C643C-3D74-4099-B6BD-9C6D170898B1}'
+        # QueueReporting
+        - 'SOFTWARE\Microsoft\Windows NT\CurrentVersion\Schedule\TaskCache\Tasks\{E3176A65-4E44-4ED3-AA73-3283660ACB9C}'
+
+  # --- Reserved storage ----------------------------------------------------
+  reserved_storage:
+    registry:
+      update:
+        - {path: 'SOFTWARE\Microsoft\Windows\CurrentVersion\ReserveManager', name: ShippedWithReserves, type: dword, value: 0}
+
+  # --- OOBE: skip "must connect to network" --------------------------------
+  oobe:
+    registry:
+      update:
+        - {path: 'SOFTWARE\Microsoft\Windows\CurrentVersion\OOBE', name: BypassNRO, type: dword, value: 1}
+    copy_path:                             # PARKED: WIM flow
+      - ["autounattend.xml", "Windows/System32/Sysprep/autounattend.xml"]
+
+  # --- BitLocker auto device-encryption ------------------------------------
+  bitlocker:
+    registry:
+      update:
+        - {path: 'SYSTEM\ControlSet001\Control\BitLocker', name: PreventDeviceEncryption, type: dword, value: 1}
+
+  # --- User telemetry (per-user NTUSER + a SOFTWARE policy) -----------------
+  user_telemetry:
+    registry:
+      update:
+        - {path: 'NTUSER\Software\Microsoft\Windows\CurrentVersion\AdvertisingInfo', name: Enabled, type: dword, value: 0}
+        - {path: 'NTUSER\Software\Microsoft\Windows\CurrentVersion\Privacy', name: TailoredExperiencesWithDiagnosticDataEnabled, type: dword, value: 0}
+        - {path: 'NTUSER\Software\Microsoft\Speech_OneCore\Settings\OnlineSpeechPrivacy', name: HasAccepted, type: dword, value: 0}
+        - {path: 'NTUSER\Software\Microsoft\Input\TIPC', name: Enabled, type: dword, value: 0}
+        - {path: 'NTUSER\Software\Microsoft\InputPersonalization', name: RestrictImplicitInkCollection, type: dword, value: 1}
+        - {path: 'NTUSER\Software\Microsoft\InputPersonalization', name: RestrictImplicitTextCollection, type: dword, value: 1}
+        - {path: 'NTUSER\Software\Microsoft\InputPersonalization\TrainedDataStore', name: HarvestContacts, type: dword, value: 0}
+        - {path: 'NTUSER\Software\Microsoft\Personalization\Settings', name: AcceptedPrivacyPolicy, type: dword, value: 0}
+        - {path: 'SOFTWARE\Policies\Microsoft\Windows\DataCollection', name: AllowTelemetry, type: dword, value: 0}
+
+  # --- System telemetry ----------------------------------------------------
+  system_telemetry:
+    registry:
+      update:
+        - {path: 'SYSTEM\ControlSet001\Services\dmwappushservice', name: Start, type: dword, value: 4}
+
+  # --- Bloat appx packages (unprovision the `targets` list) ----------------
+  # Trailing `_` normalized off package names (matcher compares the
+  # provisionedName.split("_")[0] segment).
+  apps:
+    registry:
+      unprovision:
+        - Clipchamp.Clipchamp
+        - Microsoft.549981C3F5F10
+        - Microsoft.BingNews
+        - Microsoft.BingSearch
+        - Microsoft.BingWeather
+        - Microsoft.GamingApp
+        - Microsoft.GetHelp
+        - Microsoft.Getstarted
+        - Microsoft.MicrosoftOfficeHub
+        - Microsoft.MicrosoftSolitaireCollection
+        - Microsoft.People
+        - Microsoft.PowerAutomateDesktop
+        - Microsoft.Todos
+        - Microsoft.WindowsAlarms
+        - microsoft.windowscommunicationsapps
+        - Microsoft.WindowsFeedbackHub
+        - Microsoft.WindowsMaps
+        - Microsoft.WindowsSoundRecorder
+        - Microsoft.Xbox.TCUI
+        - Microsoft.XboxGamingOverlay
+        - Microsoft.XboxGameOverlay
+        - Microsoft.XboxSpeechToTextOverlay
+        - Microsoft.YourPhone
+        - Microsoft.ZuneMusic
+        - Microsoft.ZuneVideo
+        - MicrosoftCorporationII.QuickAssist     # trailing `_` normalized off
+        - MicrosoftTeams
+        - MicrosoftCorporationII.MicrosoftFamily
+
+boot_image:
+
+  # --- Bypass Windows 11 setup hardware requirements (setup image) ----------
+  bypass_requirements:
+    registry:
+      update:
+        - {path: 'DEFAULT\Control Panel\UnsupportedHardwareNotificationCache', name: SV1, type: dword, value: 0}
+        - {path: 'DEFAULT\Control Panel\UnsupportedHardwareNotificationCache', name: SV2, type: dword, value: 0}
+        - {path: 'NTUSER\Control Panel\UnsupportedHardwareNotificationCache', name: SV1, type: dword, value: 0}
+        - {path: 'NTUSER\Control Panel\UnsupportedHardwareNotificationCache', name: SV2, type: dword, value: 0}
+        - {path: 'SYSTEM\Setup\LabConfig', name: BypassCPUCheck, type: dword, value: 1}
+        - {path: 'SYSTEM\Setup\LabConfig', name: BypassRAMCheck, type: dword, value: 1}
+        - {path: 'SYSTEM\Setup\LabConfig', name: BypassSecureBootCheck, type: dword, value: 1}
+        - {path: 'SYSTEM\Setup\LabConfig', name: BypassStorageCheck, type: dword, value: 1}
+        - {path: 'SYSTEM\Setup\LabConfig', name: BypassTPMCheck, type: dword, value: 1}
+        - {path: 'SYSTEM\Setup\MoSetup', name: AllowUpgradesWithUnsupportedTPMOrCPU, type: dword, value: 1}

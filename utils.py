@@ -1,7 +1,4 @@
 import logging
-import os
-import os.path
-import shutil
 
 
 # Quick and dirty lambda to loop until the input starts with upper or lower "y" or "n"
@@ -35,14 +32,14 @@ def get_identifier(name):
         return None
 
 
-def delete_paths(base, paths_to_remove):
-    for target_path in paths_to_remove:
-        # Take ownership and remove the path completely.
-        full_path = os.path.join(base, target_path)
+# Return the start indices of every non-overlapping occurrence of delim in s.
+def find_delimiters(s, delim):
+    indices = []
+    index = s.find(delim)
+    while index != -1:
+        indices.append(index)
+        index = s.find(delim, index + len(delim))
+    return indices
 
-
-def copy_paths(base, copy_pairs):
-    for src, dest in copy_pairs:
-        src = os.path.abspath(src) if not os.path.isabs(src) else src
-        dest = os.path.join(base, dest) if not os.path.isabs(dest) else dest
-        shutil.copytree(src, dest)
+# obsolete: file deletes/copies now go through image.delete_path / image.add_tree
+# (see execution.delete_path / execution.apply_changeset). delete_paths/copy_paths removed.

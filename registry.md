@@ -16,14 +16,14 @@ shortcut identifier. If placed at the beginning, the shortcut will contain the h
 Assume these shortcuts are defined. The expansions that follow would apply.
 
 ```
-"_$_MS_PATH_":  "SOFTWARE\\Microsoft"
-"_$CURRENT_WIN_":   "Windows\\CurrentVersion"
+"_$MS_PATH_":   "SOFTWARE\\Microsoft\\"
+"_$CURRENT_WIN_":   "Windows\\CurrentVersion\\"
 "_$APPX-APPS_": "Appx\\AppxAllUserStore\\Applications"
 ```
 Shortcut-Based Paths and Expansions:
 ```
-"_$MS_PATH_\\\\Windows\\CurentVersion\\" -->
-    "SOFTWARE\\Microsoft\\Windows\\CurentVersion\\"
+"_$MS_PATH_\\\\Windows\\CurrentVersion\\" -->
+    "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\"
 
 "SOFTWARE\\Microsoft\\_$CURRENT_WIN_\\\\Appx" -->
     "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Appx"
@@ -31,6 +31,12 @@ Shortcut-Based Paths and Expansions:
 "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\_$APPX-APPS_\\\\" -->
     SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Appx\\AppxAllUserStore\\Applications"
 ```
+
+**Note on trailing backslashes:** the ```'\\\\'``` that marks a shortcut is
+*consumed* during expansion, so a shortcut's value must itself supply the
+separator to the following section — which is why values normally end in a
+backslash (e.g. ```"Windows\\CurrentVersion\\"```). A shortcut used only in the
+*terminal* position (like ```_$APPX-APPS_``` above) does not need one.
 
 # Other General Rules
 
@@ -40,6 +46,6 @@ Shortcut-Based Paths and Expansions:
    countain a partial / complete shortcut to be expanded). They are expanded left to right:
 
 ```
-"$_MS_PATH\\\\_$CURRENT_WIN_\\\\_$APPX-APPS_\\\\" -->
+"_$MS_PATH_\\\\_$CURRENT_WIN_\\\\_$APPX-APPS_\\\\" -->
     SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Appx\\AppxAllUserStore\\Applications"
 ```

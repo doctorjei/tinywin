@@ -1,86 +1,124 @@
-import importlib
+import logging
 
-import registry import preprocess_entries, delete_keys, update_keys
-from utils import get_identifier, delete_paths, copy_paths
+from registry import (
+    dword, qword, sz, expand_sz, multi_sz, binary, none,
+    _PKG_KEYS_APPX, _PKG_KEYS_HKCU, _PKG_KEYS_HKLM,
+)
+
+# Changeset engine: apply ONE changeset to ONE image. This step wires only the
+# REGISTRY half onto the new registry layer (Steps 1-5). File-op / WIM / callable
+# branches are parked on the mount-free WIM-flow thread (see _TODO_wim_flow).
+
+# Map the changeset `type` strings to the registry value constructors.
+# `none` takes no value; everything else takes the plain Python value.
+_TYPE_CTORS = {
+    "dword": dword,
+    "qword": qword,
+    "sz": sz,
+    "expand_sz": expand_sz,
+    "multi_sz": multi_sz,
+    "binary": binary,
+    "none": none,
+}
 
 
-def apply_changeset(changes, image, system_path):
-    sys_apps = registry.get_provisioned(system_path) # TODO: move this into metadata? Always one list.
+# Apply a changeset's `registry` section against an open Registry.
+# reg_changes is the dict under `registry:`; three optional keys:
+#   update      -> list of {path, name, type, value} dicts
+#   delete      -> list of key-path strings (shortcuts allowed)
+#   unprovision -> list of appx package-name prefixes
+def apply_registry_changes(reg_changes, registry):
+    # Additions / updates: typed value at path\name.
+    for entry in reg_changes.get("update") or []:
+        ctor = _TYPE_CTORS.get(entry["type"])
+        if ctor is None:
+            raise ValueError("unknown registry type: %r" % (entry["type"],))
+        # `none` carries no value; all others take the plain Python value.
+        value = ctor() if entry["type"] == "none" else ctor(entry["value"])
+        registry.set(entry["path"], entry["name"], value)
 
-    # First, copy any critical files, then delete as necessary.
-    if (path_pairs_to_copy := changes.get("copy_path")):
-        copy_paths(system_path, path_pairs_to_copy)
+    # Deletes: tolerate already-absent keys so debloat stays idempotent.
+    for path in reg_changes.get("delete") or []:
+        _delete_tolerant(registry, path)
 
-    if (paths_to_delete := changes.get("delete_path")):
-        delete_paths(system_path, paths_to_delete)
+    # Unprovision (policy: prefix-match package list -> keys) lives here, not in
+    # the registry layer.
+    if reg_changes.get("unprovision"):
+        unprovision(registry, reg_changes["unprovision"])
 
-    # Handle registry changes AppX pacakges, key entry addition / update / removal)
+
+# Delete a key, tolerating absence (KeyError). Idempotent debloat helper.
+def _delete_tolerant(registry, path):
+    try:
+        registry.delete(path)
+    except KeyError:
+        logging.info("registry delete: key already absent, skipping: %s", path)
+
+
+# Unprovision appx packages by package-name prefix. POLICY (not registry layer):
+# enumerate provisioned packages, prefix-match, then delete each target's key
+# under all three package locations. Generic op-shape; no hardcoded packages.
+def unprovision(registry, prefixes):
+    # A missing provisioned-packages key means there's nothing to unprovision.
+    try:
+        provisioned = registry.subkeys(_PKG_KEYS_APPX)
+    except KeyError:
+        logging.info("unprovision: no provisioned-packages key present; skipping.")
+        return
+    # A package is "Name_publisherhash"; match on the pre-underscore name.
+    targets = [
+        name for name in provisioned
+        if "_" in name and name.split("_")[0] in prefixes
+    ]
+
+    for target in targets:
+        for base in (_PKG_KEYS_APPX, _PKG_KEYS_HKCU, _PKG_KEYS_HKLM):
+            _delete_tolerant(registry, base + "\\" + target)
+
+
+# libwimlib delete flags (from wimlib.h; the fork doesn't export them).
+# RECURSIVE is REQUIRED to delete a directory — plain delete_path on a dir errors
+# with WIMLIB_ERR_IS_DIRECTORY. Most changeset delete_path targets are dirs, so we
+# always pass RECURSIVE (harmless on a plain file). A missing path still raises
+# WIMLIB_ERR_PATH_DOES_NOT_EXIST, which the tolerant helper swallows.
+_DELETE_FLAG_RECURSIVE = 0x00000002
+
+
+# Convert a changeset file path (backslash or forward-slash, relative) into an
+# absolute, forward-slash WIM image path: "Bloat\\x" -> "/Bloat/x".
+def _image_path(p):
+    return ("/" + p.replace("\\", "/")).encode()
+
+
+# Delete an image path (recursively), tolerating absence (WimException) for idempotency.
+def _delete_path_tolerant(image, path_bytes):
+    import wimlib  # lazy: keep execution.py importable without libwimlib.
+    try:
+        image.delete_path(path_bytes, _DELETE_FLAG_RECURSIVE)
+    except wimlib.WimException:
+        logging.info("image delete: path already absent, skipping: %s", path_bytes)
+
+
+# Thin orchestrator: apply one changeset's sections to one image.
+# The registry section is always wired. File ops (delete_path / copy_path) run
+# only when an `image` is given (the mount-free WIM flow); callers without an
+# image still get the registry half.
+def apply_changeset(changes, registry, image=None):
     if "registry" in changes:
-        # Make a list of keys to remove to get rid of (unprovision) the "bloatware"
-        if (bloat := changes["registry"].get("unprovision"):
-            targets = [pkg for pkg in sys_apps if "_" in pkg and pkg.split("_")[0] in bloat]
-            bloat_keys =  [_PKG_KEYS_APPX + "\\" + bloater for bloater in targets]
-            bloat_keys += [_PKG_KEYS_HKCU + "\\" + bloater for bloater in targets]
-            bloat_keys += [_PKG_KEYS_HKLM + "\\" + bloater for bloater in targets]
+        apply_registry_changes(changes["registry"], registry)
 
-        # Grab a list of keys to be removed; add the bloatware keys to that list.
-        if (to_be_deleted := changes["registry"].get("delete")):
-            to_be_deleted += bloat_keys
-        # Get the list of updates / additions to make.
-        if not (to_update := changes["registry"].get("update")):
-	            to_update = []
+    # File ops are image-level (mount-free WIM flow): need an open Image to act on.
+    if image is not None:
+        # delete_path: remove each rel path from the image; tolerate already-absent.
+        for p in changes.get("delete_path") or []:
+            _delete_path_tolerant(image, _image_path(p))
 
-        # Prepare the keys to be changed; opens hives and expands paths, etc.
-        target_sets = { "update": to_update, "delete": to_be_deleted }
-        hives, action_set = preprocess_entries(system_path, target_sets)
+        # copy_path: add each [src, dest] tree from the local FS into the image.
+        for src, dest in changes.get("copy_path") or []:
+            image.add_tree(src.encode(), _image_path(dest), 0)
 
-        # Output: { ("HIVENAME": OPENED_HIVE or None)* },
-        #         { ("ACTIONTYPE": { ("HIVENAME": [KEY_PATH*]) })* }
-        for hive_name, key_path in action_set["delete"]:
-            pass
-        #    hives[hive_name].open(
-        #)
+    # _TODO_wim_flow: the `callable:` escape hatch (special_calls / variable
+    # lookup, format [module, name]) depends on thread 3 (special_calls). Parked.
+    #   if "callable" in changes: execute_special_function(...)
 
-        for hive_name, key_path in action_set["update"]:
-            pass
-
-        # Unload / save hive once finished with keys.
-
-    if (last_call := instructions.get("callable"):
-        if len(last_call):
-            last_call = last_call.decode() if type(last_call) is bytes else last_call
-            call_pair = ["", last_call] if type(last_call) is str else last_call
-
-            if len(call_pair) == 2:
-                execute_special_function(*call_pair)
-            else:
-                logging.warn("Callable ({last_call}) should be a string or pair. Ignoring.")
-        else:
-            logging.warn("Empty callable special function entry; ignoring.")
-
-    # TODO: what about "dependents"?...
-
-
-def execute_special_function(call_module, call_name):
-    if call_name:
-        if call_module:
-            try:
-                call_module = importlib.import_module(call_module)
-                if hasattr(call_module, call_name):
-                    if not functor := my_module.__get_attribute__(call_name)):
-                        call_module = ""
-            except ImportError as e:
-                print(f"Error loading '{call_module}' module; ignoring. [{e}]")
-                call_module = ""
-
-        if not call_module:
-            functor = get_identifier(call_name)
-    else:
-        logging.warn("No call for special function; this should never happen! Ignoring.")
-        return
-    # If no valid callable object was found, warn and return.
-    if not functor:
-        logging.warn("Module and call [{call_module}, {call_name}] invalid. Ignoring.")
-        return
-    # Finally, call the successfully identified special function, then return.
-    functor()
+    # TODO: "dependents" seam — design pending.
