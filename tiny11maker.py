@@ -11,6 +11,7 @@ from wimlib.compression import COMPRESSION_TYPE_LZMS
 
 import tiny_configurer as configurer
 import execution
+import isobuild
 import wimflow
 from utils import YN_CHECK, validated_input, terminate
 
@@ -191,9 +192,10 @@ def main():
     #   copy (PARKED in the WIM flow). Honors dry-run; missing source is skipped.
     stage_autounattend(prep_path, dry_run=runtime.dry_run)
 
-    # TODO: build the bootable ISO from the staged workspace. PARKED on Linux:
-    #   the Windows oscdimg.exe path does not apply and xorriso is NOT installed
-    #   here, so ISO creation is intentionally not implemented.
+    # Build the bootable ISO from the staged workspace (xorriso; replaces the
+    # Windows oscdimg path). Honors dry-run. Output defaults to <build>/tiny11.iso.
+    iso_out = runtime.iso_out or os.path.join(runtime.build_path, "tiny11.iso")
+    isobuild.build_iso(prep_path, iso_out, volid=runtime.volid, dry_run=runtime.dry_run)
 
     # Best-effort cleanup of the scratch tree (skipped in dry-run, which never
     # created it).

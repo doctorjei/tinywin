@@ -14,6 +14,8 @@ These are `PyYAML` (changeset parsing), `hivex` (registry backend), and `cffi`
 - `python3-hivex` — on Debian/Ubuntu, installing the distro package
   (`sudo apt install python3-hivex`) is preferred over `pip install hivex`.
 - The WIM tooling (libwimlib): `sudo apt install libwim-dev wimtools`.
+- `xorriso` (`sudo apt install xorriso`) — builds the bootable output ISO
+  (replaces the Windows-only `oscdimg`).
 
 ## python-wimlib fork (WIM backend)
 

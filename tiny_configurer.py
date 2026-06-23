@@ -65,6 +65,9 @@ def parse_arguments():
     parser.add_argument('-y', '--yes', action='store_true', help='overwrite existing data')
     parser.add_argument('--dry-run', dest='dry_run', action='store_true',
                         help='log every intended op without touching anything')
+    parser.add_argument('--iso-out', dest='iso_out', default=None,
+                        help='output ISO path (default: <build_path>/tiny11.iso)')
+    parser.add_argument('--volid', default=None, help='ISO volume id (optional)')
     parser.add_argument('--run_conf', default=None, help='runtime configuration file')
     parser.add_argument('--changesets', default=DEFAULT_CHANGESETS, help='changesets file (YAML)')
     parser.add_argument('--log_level', choices=err_map.keys(), help="set logging level")
