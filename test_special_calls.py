@@ -13,12 +13,32 @@ sys.path.insert(0, os.path.abspath(os.path.join(HERE, "..", "python-wimlib")))
 import execution
 
 
-# A stub image that records delete_path calls and exposes `architecture`, the
-# minimal surface special_calls.remove_edge touches.
+# A minimal wimlib-image stub mirroring the surface special_calls.remove_edge
+# touches: get_property("WINDOWS/ARCH"), iterate_dir_tree (immediate children of
+# WinSxS, invoking the callback with dentries carrying .filename/.full_path), and
+# delete_path (recorded). Seeds two Edge-WebView versions plus an unrelated dir.
+class _Dentry:
+    def __init__(self, full_path):
+        self.full_path = full_path
+        self.filename = full_path.rsplit(b"/", 1)[-1]
+
+
 class FakeImage:
-    def __init__(self, architecture="amd64"):
-        self.architecture = architecture
+    def __init__(self, arch=b"9", children=None):
+        self.arch = arch
         self.deleted = []
+        self.children = children if children is not None else [
+            b"/Windows/WinSxS/amd64_microsoft-edge-webview_31bf3856ad364e35_10.0.1_none_a",
+            b"/Windows/WinSxS/amd64_microsoft-edge-webview_31bf3856ad364e35_10.0.2_none_b",
+            b"/Windows/WinSxS/amd64_microsoft-windows-foundation_31bf3856ad364e35_none_c",
+        ]
+
+    def get_property(self, name):
+        return self.arch if name == "WINDOWS/ARCH" else b""
+
+    def iterate_dir_tree(self, path, flags, callback, context=None):
+        for full in self.children:
+            callback(_Dentry(full), context)
 
     def delete_path(self, path_bytes, flags):
         self.deleted.append((path_bytes, flags))
@@ -26,19 +46,30 @@ class FakeImage:
 
 def test_callable_invoked_when_image_present():
     # Uses the real special_calls.remove_edge via the [module, name] spec, proving
-    # the lazy import + dispatch resolve a real importable module + attribute.
-    img = FakeImage(architecture="amd64")
+    # the lazy import + dispatch resolve a real importable module + attribute, and
+    # that the WinSxS wildcard is resolved to BOTH concrete edge-webview dirs.
+    img = FakeImage(arch=b"9")
     execution.apply_changeset(
         {"callable": ["special_calls", "remove_edge"]}, registry=None, image=img)
-    assert len(img.deleted) == 1, "expected remove_edge to issue one delete_path"
-    path_bytes, flags = img.deleted[0]
-    assert b"amd64_microsoft-edge-webview" in path_bytes, path_bytes
-    assert flags == execution._DELETE_FLAG_RECURSIVE
+    assert len(img.deleted) == 2, f"expected 2 deletes, got {img.deleted}"
+    for path_bytes, flags in img.deleted:
+        assert b"amd64_microsoft-edge-webview" in path_bytes, path_bytes
+        assert flags == execution._DELETE_FLAG_RECURSIVE
+    # The unrelated foundation component must NOT be deleted.
+    assert all(b"foundation" not in p for p, _ in img.deleted)
+
+
+def test_remove_edge_unknown_arch_skips():
+    # An unrecognized WINDOWS/ARCH value -> warn + no deletes (not a crash).
+    img = FakeImage(arch=b"999")
+    execution.apply_changeset(
+        {"callable": ["special_calls", "remove_edge"]}, registry=None, image=img)
+    assert img.deleted == [], "unknown arch should delete nothing"
 
 
 def test_callable_skipped_when_image_none():
     # No image -> callable dispatch is skipped quietly (callables act on images).
-    # If it tried to run, remove_edge would AttributeError on None.architecture.
+    # If it tried to run, remove_edge would fail on None.get_property.
     execution.apply_changeset(
         {"callable": ["special_calls", "remove_edge"]}, registry=None, image=None)
     # Reaching here without raising is the assertion.
@@ -87,6 +118,7 @@ def test_dependents_bad_shape_raises():
 
 if __name__ == "__main__":
     test_callable_invoked_when_image_present()
+    test_remove_edge_unknown_arch_skips()
     test_callable_skipped_when_image_none()
     test_call_special_namespace_fallback()
     test_call_special_unresolvable_raises()

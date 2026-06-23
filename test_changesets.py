@@ -129,7 +129,7 @@ def test_edge_system32_webview_delete_path():
 
 def _make_root():
     # Fresh fake system root: copy the fixture to every hive file the changesets
-    # reference (SOFTWARE, SYSTEM, DEFAULT under config; NTUSER as ntuser.dat).
+    # reference (SOFTWARE, SYSTEM, DEFAULT under config; NTUSER as NTUSER.DAT).
     root = tempfile.mkdtemp(prefix="tinywin_changesets_")
     config = os.path.join(root, "Windows", "System32", "config")
     default = os.path.join(root, "Users", "Default")
@@ -137,7 +137,7 @@ def _make_root():
     os.makedirs(default)
     for hive in ("SOFTWARE", "SYSTEM", "DEFAULT"):
         shutil.copy(FIXTURE, os.path.join(config, hive))
-    shutil.copy(FIXTURE, os.path.join(default, "ntuser.dat"))
+    shutil.copy(FIXTURE, os.path.join(default, "NTUSER.DAT"))
     return root
 
 

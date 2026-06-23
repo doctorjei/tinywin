@@ -171,7 +171,7 @@ def main():
         img_index = 1  # Automated: default to the first image.
     else:
         logging.info("Image Records\n-------------")
-        logging.info(wim_file.images.get_listing())
+        logging.info(wim_file.images.listing)
         check = lambda k: int(k) if k.isdigit() and int(k) in wim_file.images.keys() else None
         prompt = "Select a base image: "
         img_index = validated_input(prompt, BAD_INPUT_MSG % "Invalid index", check)

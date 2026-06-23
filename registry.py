@@ -19,7 +19,10 @@ _PKG_KEYS_HKCU = "NTUSER\\Software\\Classes\\" + _PKG_PATH_HKCR
 _PKG_KEYS_HKLM = "SOFTWARE\\Classes\\" + _PKG_PATH_HKCR
 
 # Internal shortcuts (dictionary-based)
-_hive_paths = {"": _SYSTEM_HIVE_PATH, "NTUSER": "Users/Default/ntuser.dat" }
+# NOTE: paths must match the WIM's stored case exactly — wimlib extract_paths is
+# CASE-SENSITIVE. Real media stores the default-user hive as Users/Default/
+# NTUSER.DAT (upper) and the config hives upper-cased, so we mirror that.
+_hive_paths = {"": _SYSTEM_HIVE_PATH, "NTUSER": "Users/Default/NTUSER.DAT" }
 _hive_paths.update({hive: os.path.join(_hive_paths[""], hive) for hive in _SYSTEM_HIVES})
 
 # Registry path shortcut - map to a hive and/or key path. (No nested shortcuts!)

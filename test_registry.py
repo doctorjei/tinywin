@@ -20,7 +20,7 @@ def _make_root():
     os.makedirs(default)
     shutil.copy(FIXTURE, os.path.join(config, "SOFTWARE"))
     shutil.copy(FIXTURE, os.path.join(config, "SYSTEM"))
-    shutil.copy(FIXTURE, os.path.join(default, "ntuser.dat"))
+    shutil.copy(FIXTURE, os.path.join(default, "NTUSER.DAT"))
     return root
 
 
