@@ -99,6 +99,34 @@ def test_paths_round_trip_literal_backslashes():
             assert "/" not in p, "%s/%s delete path uses '/': %r" % (image, name, p)
 
 
+def test_os_image_bypass_requirements():
+    # FIX 1a: the hardware-requirement bypass must also exist under os_image,
+    # mirroring the boot_image block (PS tiny11maker.ps1 lines 195-204).
+    doc = load_changesets()
+    cs = doc["os_image"].get("bypass_requirements")
+    assert cs is not None, "os_image missing bypass_requirements changeset"
+    updates = cs["registry"]["update"]
+    # 4 UnsupportedHardwareNotificationCache + 5 LabConfig + 1 MoSetup = 10.
+    assert len(updates) == 10, \
+        "expected 10 dword updates, got %d" % len(updates)
+    for entry in updates:
+        assert entry["type"] == "dword", \
+            "bypass update %r is not dword" % entry
+        assert entry["path"].split("\\", 1)[0] in ("DEFAULT", "NTUSER", "SYSTEM"), \
+            "bypass update targets unexpected hive: %r" % entry["path"]
+    # Sanity: the os_image block matches the boot_image block exactly.
+    assert updates == doc["boot_image"]["bypass_requirements"]["registry"]["update"], \
+        "os_image bypass_requirements must mirror the boot_image block"
+
+
+def test_edge_system32_webview_delete_path():
+    # FIX 1b: the System32 Edge-WebView stub dir delete (PS lines 178-180).
+    doc = load_changesets()
+    paths = doc["os_image"]["edge_browser"]["delete_path"]
+    assert "Windows/System32/Microsoft-Edge-Webview" in paths, \
+        "edge_browser delete_path missing System32 Microsoft-Edge-Webview entry"
+
+
 def _make_root():
     # Fresh fake system root: copy the fixture to every hive file the changesets
     # reference (SOFTWARE, SYSTEM, DEFAULT under config; NTUSER as ntuser.dat).
@@ -138,5 +166,7 @@ if __name__ == "__main__":
     test_top_level_structure()
     test_registry_sections_well_formed()
     test_paths_round_trip_literal_backslashes()
+    test_os_image_bypass_requirements()
+    test_edge_system32_webview_delete_path()
     test_end_to_end_dry_apply()
     print("ALL PASS")

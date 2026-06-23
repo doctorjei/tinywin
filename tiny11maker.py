@@ -10,6 +10,7 @@ from wimlib.compression import set_default_compression_level
 from wimlib.compression import COMPRESSION_TYPE_LZMS
 
 import tiny_configurer as configurer
+import execution
 import wimflow
 from utils import YN_CHECK, validated_input, terminate
 
@@ -17,6 +18,34 @@ RELEASE = "2025-07-alpha"
 BAD_INPUT_MSG = "%s; please try again."
 
 # Mount-free pipeline: hives are edited offline (see wimflow); we never mount.
+
+
+# Project root: where the repo's autounattend.xml lives (beside this module).
+PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
+
+
+# Stage the repo's autounattend.xml into the workspace root (prep_path), mirroring
+# tiny11maker.ps1 line 437:
+#   Copy-Item "$PSScriptRoot\autounattend.xml" "$ScratchDisk\tiny11\autounattend.xml"
+# Here $PSScriptRoot -> PROJECT_ROOT (the project source) and the ISO/workspace
+# root -> prep_path (the staged workspace). This is the NON-ISO half; the in-image
+# Sysprep copy is handled separately by the `oobe` changeset's copy_path.
+# Guarded: a missing source logs a warning and is skipped (no crash). In dry-run,
+# the intended copy is logged and nothing happens.
+def stage_autounattend(prep_path, *, dry_run=False):
+    src = os.path.join(PROJECT_ROOT, "autounattend.xml")
+    dest = os.path.join(prep_path, "autounattend.xml")
+
+    if not os.path.isfile(src):
+        logging.warning(f"autounattend.xml not found at {src}; skipping staging.")
+        return
+
+    if dry_run:
+        logging.info(f"DRY-RUN: would copy {src} -> {dest}")
+        return
+
+    logging.info("Copying unattended file for bypassing MS account on OOBE...")
+    shutil.copyfile(src, dest)
 
 
 # Locate (or build) install.wim/boot.wim under source_media and stage a build
@@ -75,7 +104,7 @@ def prepare_build(workspace, source_media, overwrite=False):
 # Resolves install.wim/boot.wim under prep_path/sources and runs process_wim for
 # each image whose changeset group is non-empty. Skips (logging) any image with
 # no changesets or a missing wim. Each image gets its own scratch subdir.
-def build_images(prep_path, changesets, scratch_root, *, install_index=1, boot_index=2):
+def build_images(prep_path, changesets, scratch_root, *, install_index=1, boot_index=2, dry_run=False):
     changesets = changesets or {}
     sources = os.path.join(prep_path, "sources")
 
@@ -90,6 +119,19 @@ def build_images(prep_path, changesets, scratch_root, *, install_index=1, boot_i
 
         if not group_changes:
             logging.info(f"No changesets for {group}; skipping.")
+            continue
+
+        # Dry-run: log every intended op for the group and move on. We do NOT
+        # check for the wim, create scratch dirs, or open any WIM -- so dry-run
+        # is a safe, dependency-light preview that touches nothing.
+        if dry_run:
+            logging.info(
+                f"DRY-RUN: would apply {len(group_changes)} changeset(s) to "
+                f"{wim_path} (index {index}).")
+            for cs in group_changes:
+                execution.plan_changeset(cs)
+            results.append({"group": group, "wim": wim_path, "image": index,
+                            "count": len(group_changes), "dry_run": True})
             continue
 
         if not os.path.isfile(wim_path):
@@ -133,26 +175,33 @@ def main():
         prompt = "Select a base image: "
         img_index = validated_input(prompt, BAD_INPUT_MSG % "Invalid index", check)
 
-    # Drive the mount-free pipeline over both images.
+    # Drive the mount-free pipeline over both images. In dry-run, build_images
+    # logs every intended op and opens no WIM / creates no scratch dirs.
     scratch_root = os.path.join(runtime.build_path, "scratch")
-    os.makedirs(scratch_root, exist_ok=True)
-    build_images(prep_path, runtime.changesets, scratch_root, install_index=img_index)
+    if not runtime.dry_run:
+        os.makedirs(scratch_root, exist_ok=True)
+    build_images(prep_path, runtime.changesets, scratch_root,
+                 install_index=img_index, dry_run=runtime.dry_run)
 
     logging.info("Image build complete.")
 
-    # TODO: copy autounattend.xml into the workspace for OOBE/MS-account bypass
+    # Copy autounattend.xml into the workspace root for OOBE/MS-account bypass
     #   (was: Copy-Item autounattend.xml -> <prep>\autounattend.xml). The oobe
-    #   changeset already references it via copy_path (PARKED in the WIM flow).
+    #   changeset separately references it via copy_path for the in-image Sysprep
+    #   copy (PARKED in the WIM flow). Honors dry-run; missing source is skipped.
+    stage_autounattend(prep_path, dry_run=runtime.dry_run)
 
     # TODO: build the bootable ISO from the staged workspace. PARKED on Linux:
     #   the Windows oscdimg.exe path does not apply and xorriso is NOT installed
     #   here, so ISO creation is intentionally not implemented.
 
-    # Best-effort cleanup of the scratch tree.
-    try:
-        shutil.rmtree(scratch_root)
-    except OSError as e:
-        logging.warning(f"Cleanup of {scratch_root} failed: {e}")
+    # Best-effort cleanup of the scratch tree (skipped in dry-run, which never
+    # created it).
+    if not runtime.dry_run:
+        try:
+            shutil.rmtree(scratch_root)
+        except OSError as e:
+            logging.warning(f"Cleanup of {scratch_root} failed: {e}")
 
     logging.info("Creation completed!")
 

@@ -1,3 +1,4 @@
+import importlib
 import logging
 
 from registry import (
@@ -99,11 +100,100 @@ def _delete_path_tolerant(image, path_bytes):
         logging.info("image delete: path already absent, skipping: %s", path_bytes)
 
 
+# Resolve and invoke a changeset `callable:` escape-hatch spec against an image.
+#
+# `spec` is the documented [module, name] pair, e.g. ["special_calls", "remove_edge"].
+# We first try to resolve it as an importable module + attribute. The import is
+# LAZY (importlib.import_module, done HERE rather than a top-level
+# `import special_calls`) precisely because special_calls imports execution at
+# module top: a top-level import here would close the cycle and break loading.
+#
+# Documented "variable-lookup fallback": if the [module, name] cannot be resolved
+# as an importable module + attribute, fall back to looking `name` up in a
+# caller-provided `namespace` mapping (e.g. a globals() dict). This keeps the hook
+# usable for callers that register functions dynamically rather than via an
+# importable module. The fallback is intentionally minimal.
+#
+# The resolved function is called as fn(image); callables act on the image.
+def _call_special(spec, image, namespace=None):
+    module_name, name = spec
+    fn = None
+    try:
+        module = importlib.import_module(module_name)
+        fn = getattr(module, name)
+    except (ImportError, AttributeError):
+        # Variable-lookup fallback: resolve `name` from the caller's namespace.
+        if namespace is not None and name in namespace:
+            fn = namespace[name]
+    if fn is None:
+        raise ValueError(
+            "callable spec could not be resolved: %r (module/attr import failed "
+            "and no matching name in namespace)" % (spec,))
+    return fn(image)
+
+
+# Recognize and validate the (tinywin-invented) `dependents:` extension seam.
+#
+# CONTRACT (reserved for future use): `dependents` is a tinywin extension with NO
+# PowerShell analog. It is a DEFINED-but-currently-INERT seam: this handler only
+# recognizes the section and validates its shape minimally; it deliberately does
+# NOT execute any behavior. The intended future semantics (e.g. expressing that a
+# changeset pulls in other changesets) are reserved and not yet designed, so we
+# do not guess them here. Treating it as a validated no-op turns a dangling TODO
+# into a stable, forward-compatible seam.
+#
+# Accepted shapes (minimal validation): null/absent (nothing to do), or a list.
+def _handle_dependents(dependents):
+    if dependents is None:
+        return
+    if not isinstance(dependents, list):
+        raise ValueError(
+            "dependents must be a list (or null); got %r" % (type(dependents).__name__,))
+    logging.info(
+        "changeset 'dependents' seam present (%d entr%s); defined-but-inert "
+        "extension reserved for future use, taking no action.",
+        len(dependents), "y" if len(dependents) == 1 else "ies")
+
+
+# Dry-run preview: LOG every intended op of one changeset WITHOUT touching
+# anything (no hivex/wimlib imports, no WIM open, no hive extract). This is the
+# dependency-light counterpart to apply_changeset: it lets `--dry-run` produce a
+# faithful op-by-op preview even when libwimlib/hivex are unavailable.
+def plan_changeset(changes):
+    reg = changes.get("registry") or {}
+
+    for entry in reg.get("update") or []:
+        logging.info(
+            "DRY-RUN: registry update path=%r name=%r type=%r value=%r",
+            entry.get("path"), entry.get("name"), entry.get("type"), entry.get("value"))
+
+    for path in reg.get("delete") or []:
+        logging.info("DRY-RUN: registry delete key=%r", path)
+
+    # Unprovision targets are PREFIXES resolved against the live image at apply
+    # time; with nothing to open we can only log the declared prefixes.
+    for prefix in reg.get("unprovision") or []:
+        logging.info("DRY-RUN: registry unprovision prefix=%r", prefix)
+
+    for p in changes.get("delete_path") or []:
+        logging.info("DRY-RUN: delete_path path=%r", p)
+
+    for pair in changes.get("copy_path") or []:
+        logging.info("DRY-RUN: copy_path src=%r dest=%r", pair[0], pair[1])
+
+    if "callable" in changes:
+        spec = changes["callable"]
+        logging.info("DRY-RUN: callable module=%r name=%r", spec[0], spec[1])
+
+    if changes.get("dependents") is not None:
+        logging.info("DRY-RUN: dependents present (%r)", changes["dependents"])
+
+
 # Thin orchestrator: apply one changeset's sections to one image.
-# The registry section is always wired. File ops (delete_path / copy_path) run
-# only when an `image` is given (the mount-free WIM flow); callers without an
-# image still get the registry half.
-def apply_changeset(changes, registry, image=None):
+# The registry section is always wired. File ops (delete_path / copy_path) and
+# the callable escape hatch run only when an `image` is given (the mount-free WIM
+# flow); callers without an image still get the registry half.
+def apply_changeset(changes, registry, image=None, *, namespace=None):
     if "registry" in changes:
         apply_registry_changes(changes["registry"], registry)
 
@@ -117,8 +207,13 @@ def apply_changeset(changes, registry, image=None):
         for src, dest in changes.get("copy_path") or []:
             image.add_tree(src.encode(), _image_path(dest), 0)
 
-    # _TODO_wim_flow: the `callable:` escape hatch (special_calls / variable
-    # lookup, format [module, name]) depends on thread 3 (special_calls). Parked.
-    #   if "callable" in changes: execute_special_function(...)
+        # callable: escape hatch ([module, name]); image-level, so only when an
+        # image is present. Registry-only callers skip this quietly: callables
+        # act on the image and have nothing to do without one.
+        if "callable" in changes:
+            _call_special(changes["callable"], image, namespace=namespace)
 
-    # TODO: "dependents" seam — design pending.
+    # dependents: defined-but-inert extension seam (validated no-op). Recognized
+    # regardless of image presence so shape errors surface for any caller.
+    if "dependents" in changes:
+        _handle_dependents(changes["dependents"])

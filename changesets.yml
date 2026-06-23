@@ -45,6 +45,25 @@
 
 os_image:
 
+  # --- Bypass Windows 11 setup hardware requirements (system/OS image) -------
+  # tiny11maker.ps1 applies the same LabConfig / MoSetup /
+  # UnsupportedHardwareNotificationCache bypass to the MOUNTED install.wim
+  # (lines 195-204), targeting zDEFAULT / zNTUSER / zSYSTEM (z prefix stripped:
+  # DEFAULT / NTUSER / SYSTEM). Paths/values mirror the boot_image block.
+  bypass_requirements:
+    registry:
+      update:
+        - {path: 'DEFAULT\Control Panel\UnsupportedHardwareNotificationCache', name: SV1, type: dword, value: 0}
+        - {path: 'DEFAULT\Control Panel\UnsupportedHardwareNotificationCache', name: SV2, type: dword, value: 0}
+        - {path: 'NTUSER\Control Panel\UnsupportedHardwareNotificationCache', name: SV1, type: dword, value: 0}
+        - {path: 'NTUSER\Control Panel\UnsupportedHardwareNotificationCache', name: SV2, type: dword, value: 0}
+        - {path: 'SYSTEM\Setup\LabConfig', name: BypassCPUCheck, type: dword, value: 1}
+        - {path: 'SYSTEM\Setup\LabConfig', name: BypassRAMCheck, type: dword, value: 1}
+        - {path: 'SYSTEM\Setup\LabConfig', name: BypassSecureBootCheck, type: dword, value: 1}
+        - {path: 'SYSTEM\Setup\LabConfig', name: BypassStorageCheck, type: dword, value: 1}
+        - {path: 'SYSTEM\Setup\LabConfig', name: BypassTPMCheck, type: dword, value: 1}
+        - {path: 'SYSTEM\Setup\MoSetup', name: AllowUpgradesWithUnsupportedTPMOrCPU, type: dword, value: 1}
+
   # --- Microsoft Edge ------------------------------------------------------
   # Existing delete_path / unprovision / callable preserved. The registry
   # deletes are the real WOW6432Node Edge / Edge Update Uninstall keys
@@ -62,6 +81,7 @@ os_image:
       - "Program Files (x86)/Microsoft/EdgeCore"
       - "Program Files (x86)/Microsoft/EdgeUpdate"
       - "Program Files (x86)/Microsoft/EdgeWebView"
+      - "Windows/System32/Microsoft-Edge-Webview"
     callable: ["special_calls", "remove_edge"]   # [module, name]; PARKED
     dependents:
 

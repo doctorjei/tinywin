@@ -1,0 +1,22 @@
+# tinywin runtime dependencies (pip-installable)
+#
+# Verified importable in this environment:
+#   PyYAML 6.0.2 (imported as `yaml`), hivex (importable), cffi 2.0.0
+# Versions left unpinned; add `>=` only if you have a verified minimum.
+
+PyYAML
+hivex
+cffi
+
+# --- Notes on non-pip / system dependencies ---
+#
+# hivex (registry backend): on Debian/Ubuntu the distro package is usually the
+# better choice than `pip install hivex` (project convention prefers distro pkgs):
+#   sudo apt install python3-hivex
+#
+# python-wimlib (WIM backend) is a vendored fork, NOT on PyPI. It must be
+# importable on sys.path at runtime (the test_*.py files self-insert it, but
+# normal runtime does not). Install it editable from the sibling checkout:
+#   pip install -e ../python-wimlib   # from the tinywin/ dir
+# It in turn needs the libwimlib WIM tooling installed on the system
+# (e.g. `sudo apt install libwim-dev wimtools`).
